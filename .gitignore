@@ -1,0 +1,34 @@
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Python caches and bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Build & distribution artifacts
+build/
+dist/
+dist_installer/
+*.exe
+*.spec.bak
+
+# Local environment & OS files
+.env
+Thumbs.db
+.DS_Store
+Desktop.ini
+
+# Generated scratch spreadsheets & logs
+*.log
+*.tmp
