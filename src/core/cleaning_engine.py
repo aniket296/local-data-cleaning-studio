@@ -333,14 +333,14 @@ class ReversibleCleaningEngine:
         updated = table.clone()
 
         non_empty = [row[col_idx].strip() for row in updated.rows if row[col_idx].strip() != ""]
-        fill_value = constant_val
+        fill_value: Optional[str] = constant_val
 
         if strategy == ImputeStrategy.CONSTANT:
             fill_value = constant_val
         elif strategy in (ImputeStrategy.MEAN, ImputeStrategy.MEDIAN):
             nums = [v for v in (try_parse_float(s) for s in non_empty) if v is not None]
             if not nums:
-                fill_value = constant_val
+                fill_value = None
             elif strategy == ImputeStrategy.MEAN:
                 fill_value = f"{statistics.mean(nums):.2f}"
             else:
@@ -349,20 +349,26 @@ class ReversibleCleaningEngine:
             if non_empty:
                 fill_value = Counter(non_empty).most_common(1)[0][0]
             else:
-                fill_value = constant_val
+                fill_value = None
 
         rows_affected = 0
         cells_modified = 0
-        for row in updated.rows:
-            if row[col_idx].strip() == "":
-                row[col_idx] = fill_value
-                rows_affected += 1
-                cells_modified += 1
+        if fill_value is not None:
+            for row in updated.rows:
+                if row[col_idx].strip() == "" and row[col_idx] != fill_value:
+                    row[col_idx] = fill_value
+                    rows_affected += 1
+                    cells_modified += 1
 
+        detail_str = (
+            f"Strategy={strategy.value}, fill='{fill_value}'"
+            if fill_value is not None
+            else f"Strategy={strategy.value}, no eligible values (no-op)"
+        )
         action = self._make_action(
             operation="Impute Missing",
             target_column=column,
-            details=f"Strategy={strategy.value}, fill='{fill_value}'",
+            details=detail_str,
             rows_affected=rows_affected,
             cells_modified=cells_modified,
         )

@@ -18,6 +18,10 @@ from src.models.dataset_models import (
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 _INT_RE = re.compile(r"^[+-]?\d+$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATE_CANDIDATE_RE = re.compile(
+    r"^(?:\d{1,4}[-/]\d{1,2}[-/]\d{2,4}(?:\s+\d{2}:\d{2}:\d{2})?|[A-Za-z]{3,9}\s+\d{1,2},\s*\d{4})$"
+)
 _BOOL_TOKENS = {"true", "false", "yes", "no", "y", "n"}
 _CURRENCY_SYMBOLS = ("$", "₹", "€", "£")
 _DATE_FORMATS = (
@@ -75,6 +79,17 @@ def _is_date_string(raw: str) -> bool:
     text = raw.strip()
     if len(text) < 6 or len(text) > 32:
         return False
+    if _ISO_DATE_RE.match(text):
+        try:
+            year = int(text[0:4])
+            month = int(text[5:7])
+            day = int(text[8:10])
+            datetime(year, month, day)
+            return True
+        except ValueError:
+            return False
+    if not _DATE_CANDIDATE_RE.match(text):
+        return False
     for fmt in _DATE_FORMATS:
         try:
             datetime.strptime(text, fmt)
@@ -84,28 +99,33 @@ def _is_date_string(raw: str) -> bool:
     return False
 
 
-def infer_cell_type(raw: str) -> str:
-    """Classify a single non-empty cell value into a semantic data type."""
+def _classify_cell_and_number(raw: str) -> tuple[str, Optional[float]]:
+    """Classify a non-empty cell and return its parsed float (if numeric) in one pass."""
     text = raw.strip()
     if not text:
-        return "Empty"
+        return "Empty", None
     if text.lower() in _BOOL_TOKENS:
-        return "Boolean"
-    if _EMAIL_RE.match(text):
-        return "Email"
-    if _is_date_string(text):
-        return "Date"
+        return "Boolean", None
+    if "@" in text and _EMAIL_RE.match(text):
+        return "Email", None
     if _INT_RE.match(text):
-        return "Integer"
+        return "Integer", float(text)
+    if _is_date_string(text):
+        return "Date", None
 
     parsed = try_parse_float(text)
     if parsed is not None:
-        # Distinguish clean integers with currency/comma formatting vs decimals
         if "." not in text and "e" not in text.lower() and float(parsed).is_integer():
-            return "Integer"
-        return "Float"
+            return "Integer", parsed
+        return "Float", parsed
 
-    return "Text"
+    return "Text", None
+
+
+def infer_cell_type(raw: str) -> str:
+    """Classify a single non-empty cell value into a semantic data type."""
+    cell_type, _ = _classify_cell_and_number(raw)
+    return cell_type
 
 
 def _compute_quartiles(sorted_vals: list[float]) -> tuple[float, float, float]:
@@ -190,10 +210,9 @@ class DatasetProfiler:
                     continue
 
                 non_null_vals.append(stripped)
-                cell_type = infer_cell_type(raw)
+                cell_type, num_val = _classify_cell_and_number(stripped)
                 type_counts[cell_type] += 1
 
-                num_val = try_parse_float(raw)
                 if num_val is not None:
                     numeric_entries.append((row_idx, raw, num_val))
 

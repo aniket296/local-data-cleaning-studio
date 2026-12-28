@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import openpyxl
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
@@ -222,53 +223,60 @@ def save_dataset_xlsx(
     path = Path(xlsx_path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    safe_sheet_name = (sheet_name or "CleanedData")[:31]
-    ws.title = safe_sheet_name
+    col_count = len(headers)
+    norm_rows = [_normalize_row([str(c) for c in row], col_count) for row in rows]
+
+    # Pre-calculate column widths (sampled up to 500 rows for high-volume speed)
+    col_widths = [max(10, len(str(h)) + 3) for h in headers]
+    for row in norm_rows[:500]:
+        for col_i, val in enumerate(row):
+            val_len = min(55, len(val) + 3)
+            if val_len > col_widths[col_i]:
+                col_widths[col_i] = val_len
+
+    wb = openpyxl.Workbook(write_only=True)
+    ws = wb.create_sheet(title=(sheet_name or "CleanedData")[:31])
+    ws.freeze_panes = "A2"
+
+    for col_i, width in enumerate(col_widths, start=1):
+        ws.column_dimensions[get_column_letter(col_i)].width = min(55, max(10, width))
 
     header_fill = PatternFill(start_color="162033", end_color="162033", fill_type="solid")
     header_font = Font(name="Calibri", size=11, bold=True, color="F8FAFC")
+    header_align = Alignment(horizontal="left", vertical="center")
     rose_fill = PatternFill(start_color="FFE4E6", end_color="FFE4E6", fill_type="solid")
     error_font = Font(name="Calibri", size=10, color="9F1239")
 
-    ws.append(list(headers))
-    for col_idx in range(1, len(headers) + 1):
-        cell = ws.cell(row=1, column=col_idx)
+    header_cells = []
+    for h in headers:
+        cell = WriteOnlyCell(ws, value=h)
         cell.fill = header_fill
         cell.font = header_font
-        cell.alignment = Alignment(horizontal="left", vertical="center")
+        cell.alignment = header_align
+        header_cells.append(cell)
+    ws.append(header_cells)
 
     error_col_idx: Optional[int] = None
     if highlight_error_col and highlight_error_col in headers:
         error_col_idx = headers.index(highlight_error_col)
 
-    col_widths = [max(10, len(str(h)) + 3) for h in headers]
-
-    for row_idx, row in enumerate(rows, start=2):
-        norm_row = _normalize_row([str(c) for c in row], len(headers))
-        ws.append(norm_row)
-
+    for norm_row in norm_rows:
         highlight_row = (
             error_col_idx is not None
-            and error_col_idx < len(norm_row)
+            and error_col_idx < col_count
             and bool(norm_row[error_col_idx].strip())
         )
-
-        for col_i, val in enumerate(norm_row):
-            val_len = min(55, len(val) + 3)
-            if val_len > col_widths[col_i]:
-                col_widths[col_i] = val_len
-            if highlight_row:
-                c = ws.cell(row=row_idx, column=col_i + 1)
+        if highlight_row:
+            styled_cells = []
+            for col_i, val in enumerate(norm_row):
+                c = WriteOnlyCell(ws, value=val)
                 c.fill = rose_fill
                 if col_i == error_col_idx:
                     c.font = error_font
-
-    ws.freeze_panes = "A2"
-
-    for col_i, width in enumerate(col_widths, start=1):
-        ws.column_dimensions[get_column_letter(col_i)].width = min(55, max(10, width))
+                styled_cells.append(c)
+            ws.append(styled_cells)
+        else:
+            ws.append(norm_row)
 
     wb.save(str(path))
     wb.close()
