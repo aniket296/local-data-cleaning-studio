@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+import queue
 import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from typing import Optional
+from typing import Callable, Optional
 import uuid
 
 from src.core.cleaning_engine import ReversibleCleaningEngine
@@ -69,6 +70,9 @@ class DataCleaningStudioApp(tk.Tk):
         self.current_duplicates: int = 0
         self.anomaly_method: AnomalyMethod = AnomalyMethod.IQR
         self._is_loading: bool = False
+        self._closing: bool = False
+        self._poll_after_id: Optional[str] = None
+        self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
 
         self.title("Local CSV/Excel Data Cleaning & Validation Studio")
         self.geometry("1380x880")
@@ -78,6 +82,7 @@ class DataCleaningStudioApp(tk.Tk):
         apply_studio_theme(self)
 
         self._build_layout()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
         self._poll_status_queue()
 
     def _apply_window_icon(self) -> None:
@@ -146,7 +151,34 @@ class DataCleaningStudioApp(tk.Tk):
         )
         status_bar.pack(fill="x", side="bottom")
 
+    def on_close(self) -> None:
+        """Cancel scheduled polling timers and shut down the window cleanly."""
+        self._closing = True
+        if self._poll_after_id is not None:
+            try:
+                self.after_cancel(self._poll_after_id)
+            except tk.TclError:
+                pass
+            self._poll_after_id = None
+        try:
+            self.update_idletasks()
+            self.quit()
+            self.destroy()
+        except tk.TclError:
+            pass
+
     def _poll_status_queue(self) -> None:
+        if self._closing:
+            return
+        # Drain thread-safe UI callbacks posted by background worker threads
+        while True:
+            try:
+                callback = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            if not self._closing:
+                callback()
+
         q = get_status_queue()
         latest: Optional[str] = None
         while not q.empty():
@@ -154,9 +186,10 @@ class DataCleaningStudioApp(tk.Tk):
                 latest = q.get_nowait()
             except Exception:
                 break
-        if latest:
+        if latest and not self._closing:
             self.status_var.set(latest)
-        self.after(300, self._poll_status_queue)
+        if not self._closing:
+            self._poll_after_id = self.after(50, self._poll_status_queue)
 
     # ------------------------------------------------------------------
     # Background-Threaded Dataset Loading & Live Refresh
@@ -179,11 +212,13 @@ class DataCleaningStudioApp(tk.Tk):
                 loaded_rules: Optional[list[ValidationRule]] = None
                 if schema_path:
                     loaded_rules = self.validator.load_schema(schema_path)
-                self.after(0, lambda: self._on_dataset_loaded(table, loaded_rules))
+                if not self._closing:
+                    self._ui_queue.put(lambda: self._on_dataset_loaded(table, loaded_rules))
             except Exception as exc:
                 err_msg = str(exc)
                 self.logger.exception("Failed to load dataset: %s", file_path)
-                self.after(0, lambda: self._on_load_failed(err_msg))
+                if not self._closing:
+                    self._ui_queue.put(lambda: self._on_load_failed(err_msg))
 
         threading.Thread(target=worker, daemon=True).start()
 

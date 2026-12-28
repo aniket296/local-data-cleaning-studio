@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gc
+import time
 import tkinter as tk
 from typing import Any
 
@@ -25,10 +27,18 @@ from src.models.dataset_models import (
 
 
 def _new_hidden_root() -> tk.Tk:
-    root = tk.Tk()
-    root.withdraw()
-    apply_studio_theme(root)
-    return root
+    last_err: Exception | None = None
+    for _ in range(3):
+        try:
+            root = tk.Tk()
+            root.withdraw()
+            apply_studio_theme(root)
+            return root
+        except tk.TclError as exc:
+            last_err = exc
+            gc.collect()
+            time.sleep(0.05)
+    raise last_err  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------------------
